@@ -1,0 +1,136 @@
+"""Reads or edits the notes of the open piano roll for the AI assistant.
+
+The bridge program leaves one request in a file; running this script carries it
+out once and writes the resulting notes back. Without a request it changes no
+notes and only leaves word that it ran, so that a failure can be told from a
+script that was never started.
+"""
+
+import json
+import time
+
+import flpianoroll as flp
+
+HOME = @@HOME@@            # filled in by setup, always ends with a separator
+REQUEST = HOME + "notes_request.json"
+RESPONSE = HOME + "notes_response.json"
+TAKEN = HOME + "taken-"      # followed by the id of a request that somebody has taken
+MAX_NOTES = 4000
+PROTOCOL = 3                 # as in the other script
+
+FIELDS = (
+    # name, lowest, highest, type
+    ("number", 0, 131, int), ("time", 0, 2 ** 30, int), ("length", 0, 2 ** 30, int), ("group", 0, 65535, int),
+    ("pan", 0.0, 1.0, float), ("velocity", 0.0, 1.0, float), ("release", 0.0, 1.0, float),
+    ("color", 0, 15, int), ("fcut", 0.0, 1.0, float), ("fres", 0.0, 1.0, float), ("pitchofs", -120, 120, int),
+    ("repeats", 0, 14, int), ("slide", 0, 1, bool), ("porta", 0, 1, bool), ("muted", 0, 1, bool),
+)
+
+
+def note_out(n):
+    out = {}
+    for name, _, _, kind in FIELDS:
+        value = getattr(n, name, None)
+        if value is not None:
+            out[name] = round(value, 4) if kind is float else kind(value)
+    out["selected"] = bool(getattr(n, "selected", False))
+    return out
+
+
+def note_in(d):
+    for need in ("number", "time", "length"):
+        if need not in d:
+            raise ValueError("note without " + need)
+    n = flp.Note()
+    for name, low, high, kind in FIELDS:
+        if name in d:
+            value = d[name]
+            if not isinstance(value, (bool, int, float)) or not low <= value <= high:
+                raise ValueError("bad " + name)
+            setattr(n, name, kind(value))
+    return n
+
+
+def snapshot(score):
+    return [note_out(score.getNote(i)) for i in range(min(score.noteCount, MAX_NOTES))]
+
+
+def bare(notes):
+    return [{k: v for k, v in n.items() if k != "selected"} for n in notes]
+
+
+progress = {"changed": False}
+
+
+def carry_out(request, score):
+    before = snapshot(score)
+    if score.noteCount > MAX_NOTES:
+        return {"error": "too_many_notes", "count": score.noteCount}
+    if request.get("op") == "read":
+        return {"notes": before}
+    # Older scripts only know "edit". They refuse this one, because they check less.
+    if request.get("op") != "change":
+        return {"error": "bad_request"}
+    # Everything is checked before the first change. This script cannot see which
+    # channel and pattern it works on, so the notes must be the ones that were read.
+    if not isinstance(request.get("expect"), list) or bare(request["expect"]) != bare(before):
+        return {"error": "target_changed", "detail": "the notes are not the ones that were read"}
+    add = request.get("add") or []
+    if len(add) > MAX_NOTES:
+        return {"error": "too_many_notes"}
+    new = [note_in(d) for d in add]
+    remove = sorted(set(request.get("remove") or []), reverse=True)
+    if any(not isinstance(i, int) or i < 0 or i >= len(before) for i in remove):
+        return {"error": "bad_request"}
+    if request.get("clear"):
+        remove = list(range(len(before) - 1, -1, -1))
+    if len(before) - len(remove) + len(new) > MAX_NOTES:
+        return {"error": "too_many_notes", "count": len(before) - len(remove) + len(new)}
+    progress["changed"] = bool(remove or new)
+    for i in remove:
+        score.deleteNote(i)
+    for n in new:
+        score.addNote(n)
+    return {"notes": snapshot(score), "removed": len(remove), "added": len(new)}
+
+
+def answer(body):
+    body["protocol"] = PROTOCOL
+    with open(RESPONSE, "w") as f:
+        f.write(json.dumps(body, ensure_ascii=True))
+
+
+def main():
+    try:
+        with open(REQUEST, "r") as f:
+            request = json.loads(f.read())
+    except (OSError, ValueError):
+        return answer({"error": "notes_request_unreadable"})
+    rid = request.get("id") if isinstance(request, dict) else None
+    if not isinstance(rid, str) or not rid or any(c not in "0123456789abcdef" for c in rid):
+        return answer({"error": "notes_no_request"})
+    if time.time() > request.get("expires", 0):
+        return answer({"error": "notes_request_expired"})
+    if request.get("protocol") != PROTOCOL:
+        return answer({"error": "protocol", "id": rid})
+    try:
+        # Mode "x" makes a file only if it is not there, so exactly one can take the
+        # request: this run, or the program outside, which takes it back that way.
+        with open(TAKEN + rid, "x"):
+            pass
+    except FileExistsError:
+        return                   # done before, or nobody waits for it any more
+    except Exception:
+        return answer({"error": "notes_request_not_writable"})
+    if time.time() > request.get("expires", 0):
+        return answer({"error": "notes_request_expired", "id": rid})
+    try:
+        body = carry_out(request, flp.score)
+    except Exception as e:
+        body = {"error": "failed", "detail": str(e)[:200], "changed": progress["changed"]}
+    body["id"] = rid
+    body["ppq"] = flp.score.PPQ
+    answer(body)
+
+
+main()

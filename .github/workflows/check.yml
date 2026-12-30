@@ -1,0 +1,124 @@
+name: check
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_call:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: { persist-credentials: false }
+      # govulncheck cannot read a Go version that go itself has downloaded.
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with: { go-version-file: mcp/go.mod, cache: false }
+      - run: test -z "$(gofmt -l .)"
+      # An address made outside of a call can be stale when Windows writes to it.
+      - run: "! grep -rnE 'uintptr\\(unsafe\\.Pointer' --include=*.go . | grep -vE '\\.[Cc]all\\(|SyscallN\\(|// pinned'"
+      - name: The licences of what we ship are complete
+        run: |
+          tools/notices.sh
+          (cd mcp && bash ci/notices.sh)
+          git diff --exit-code
+      - run: go vet ./...
+      - run: GOOS=windows go vet ./...
+      - run: go test -race ./...
+      - run: go vet ./... && go test ./...
+        working-directory: mcp
+      - name: Known security problems in Go and the libraries
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+          for d in . mcp; do (cd $d && "$(go env GOPATH)/bin/govulncheck" ./... && GOOS=windows "$(go env GOPATH)/bin/govulncheck" ./...); done
+
+  page:
+    name: Every state of the page, with a pretend app
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: { persist-credentials: false }
+      - run: |
+          npm install --prefix "$RUNNER_TEMP/tools" --no-fund --no-audit playwright@1.63.0
+          "$RUNNER_TEMP/tools/node_modules/.bin/playwright" install --with-deps --only-shell chromium
+      - run: NODE_PATH="$RUNNER_TEMP/tools/node_modules" node tests/ui/shots.js "$RUNNER_TEMP/shots"
+
+  port:
+    name: The MIDI port in the repository is built from its source
+    runs-on: ubuntu-24.04 # its compiler made that file
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: { persist-credentials: false }
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-win32
+      - run: sh mcp/driver/build.sh
+      - run: git diff --exit-code
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with: { go-version-file: mcp/go.mod, cache: false }
+      - run: go test ./...
+      - run: go test ./...
+        working-directory: mcp
+      - name: Our MIDI port, used the way a music program does
+        if: ${{ !cancelled() }}
+        working-directory: mcp
+        run: |
+          gcc -Os -s -o upstroke-porttest.exe driver/porttest.c -lwinmm
+          export UPSTROKE_PORTTEST="$(cygpath -w "$PWD/upstroke-porttest.exe")"
+          go test -count=1 -v -run 'TestOwnPort|TestSandboxLeavesRegistry' ./internal/setup | tee "$RUNNER_TEMP/port.txt"
+          test "$(grep -c -- '^--- PASS' "$RUNNER_TEMP/port.txt")" = 2 # skipped is not passed
+          rm -f upstroke-porttest.exe
+      - name: Build two versions
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p e2e
+          go build -o e2e/mcp.exe ./cmd/devstudio
+          go build -ldflags "-H windowsgui" -o e2e/FL64.exe ./cmd/devfl
+          go build -ldflags "-H windowsgui" -o e2e/broken.exe ./tests/windows/broken
+          MCP_SERVER=e2e/mcp.exe ./build.sh 0.1.0
+          MCP_SERVER=e2e/mcp.exe ./build.sh 0.2.0
+          ./build.sh 1.0.0 dist/real # with the real MCP server
+          sha256sum dist/real/*
+          go build -C mcp -o ../e2e/real-mcp.exe ./cmd/upstroke-mcp
+          cp dist/real/*-setup-1.0.0.exe e2e/setup-real.exe
+          cp dist/*-setup-0.1.0.exe e2e/setup-1.exe && cp dist/*-setup-0.2.0.exe e2e/setup-2.exe
+      - name: Install, use, update, remove
+        if: ${{ !cancelled() }}
+        run: |
+          export E2E="$(cygpath -w "$PWD/e2e")"
+          go test -count=1 -v ./tests/windows
+      - name: Add and remove the MIDI port as the app does
+        if: ${{ !cancelled() }}
+        run: E2E_MCP="$(cygpath -w "$PWD/e2e/real-mcp.exe")" go test -count=1 -v -run TestMIDI ./internal/install
+      - name: Pictures # of an empty computer, for the maintainers; a public log does not need them
+        if: ${{ !cancelled() && github.event.repository.private }}
+        run: |
+          for f in e2e/shot-*.png; do echo "PICTURE $f"; base64 -w 0 "$f"; echo; echo PICTURE-END; done
+
+  tools:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with: { go-version-file: mcp/go.mod, cache: false }
+      - name: Install the vendors' tools as the app does
+        run: E2E_TOOLS=1 go test -count=1 -v -timeout 12m -run 'TestAdd' ./internal/install
+      - name: Use them with a pretend model service
+        if: ${{ !cancelled() }}
+        run: go test -count=1 -v -timeout 6m -run 'TestReal|TestCodex' ./internal/chat

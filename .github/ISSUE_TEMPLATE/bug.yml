@@ -1,0 +1,23 @@
+name: Something does not work
+description: Report a bug in Upstroke
+labels: [bug]
+body:
+  - type: textarea
+    attributes:
+      label: What happened, and what did you expect?
+    validations: { required: true }
+  - type: input
+    attributes:
+      label: Versions
+      description: Upstroke (Settings, Updates), FL Studio and Windows
+      placeholder: Upstroke 1.0.0, FL Studio 26.2.1, Windows 11
+    validations: { required: true }
+  - type: dropdown
+    attributes:
+      label: Which service?
+      options: [Claude Code, Codex, Antigravity, More than one, Not about a service]
+  - type: textarea
+    attributes:
+      label: Error report
+      description: Settings, General, Error report, Copy. It holds tool names, errors and versions, no messages and no project content. Read it before you paste it.
+      render: text

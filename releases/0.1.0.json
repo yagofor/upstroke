@@ -1,0 +1,16 @@
+{
+  "en": [
+    "First public version.",
+    "Looks at the project you are working on in FL Studio and makes the changes you ask for: mixer, EQ, plugins, notes, tempo and more.",
+    "Works with your Claude Code, Codex or Antigravity account, with one model or a team.",
+    "Before and after, undo, and a question before risky steps.",
+    "Finds and installs signed updates from inside the app."
+  ],
+  "tr": [
+    "Herkese açık ilk sürüm.",
+    "FL Studio'da üzerinde çalıştığın projeye bakar ve istediğin değişikliği yapar: mixer, EQ, pluginler, notalar, tempo ve fazlası.",
+    "Claude Code, Codex ya da Antigravity hesabınla, tek model ya da ekip olarak çalışır.",
+    "Önce ve sonra, geri alma, riskli adımlarda sana sorma.",
+    "İmzalı güncellemeleri uygulamanın içinden bulur ve kurar."
+  ]
+}

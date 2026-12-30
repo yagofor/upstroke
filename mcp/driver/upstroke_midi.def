@@ -1,0 +1,4 @@
+LIBRARY upstroke_midi
+EXPORTS
+    DriverProc
+    midMessage
